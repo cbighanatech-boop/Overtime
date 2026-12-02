@@ -375,24 +375,24 @@ export const NewLeaveRequestPage = () => {
 
       // DISPATCH EMAIL NOTIFICATION TO DEPARTMENT SUPERVISOR & MAKE.COM WEBHOOK
       // Sends: employee name, period, and current outstanding leave balance
-      const [notifyResult] = await Promise.all([
-        notifySupervisorsOfLeaveRequest({
-          leaveRequest: createdRequest,
-          employee: employeeObj,
-          leaveType: selectedType,
-          departmentName: employeeObj.departments?.name,
-          outstandingBalance: balanceInfo ? balanceInfo.remaining : undefined,
-          repProfile: profile
-        }),
-        sendLeaveRequestWebhook({
-          employeeName: employeeObj.full_name,
-          leaveType: selectedType?.name || '',
-          daysRequested: daysNum,
-          startDate,
-          endDate,
-          reason: reason.trim()
-        })
-      ])
+      const notifyResult = await notifySupervisorsOfLeaveRequest({
+        leaveRequest: createdRequest,
+        employee: employeeObj,
+        leaveType: selectedType,
+        departmentName: employeeObj.departments?.name,
+        outstandingBalance: balanceInfo ? balanceInfo.remaining : undefined,
+        repProfile: profile
+      })
+
+      await sendLeaveRequestWebhook({
+        employeeName: employeeObj.full_name,
+        leaveType: selectedType?.name || '',
+        daysRequested: daysNum,
+        startDate,
+        endDate,
+        reason: reason.trim(),
+        supervisorEmail: notifyResult?.recipientEmails || ''
+      })
 
       // AUTOMATED SUPERVISOR NOTIFICATION FEEDBACK
       const supervisorInfo = notifyResult?.recipients?.[0] || 'the Department Supervisor'

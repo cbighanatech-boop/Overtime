@@ -316,7 +316,8 @@ export const sendLeaveRequestWebhook = async ({
   daysRequested,
   startDate,
   endDate,
-  reason
+  reason,
+  supervisorEmail
 }) => {
   try {
     const response = await fetch(MAKE_LEAVE_WEBHOOK_URL, {
@@ -328,7 +329,8 @@ export const sendLeaveRequestWebhook = async ({
         days_requested: daysRequested,
         start_date: startDate,
         end_date: endDate,
-        reason
+        reason,
+        supervisor_email: supervisorEmail || ''
       })
     })
 
