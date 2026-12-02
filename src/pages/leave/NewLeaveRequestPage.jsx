@@ -12,7 +12,7 @@ import {
   canUtilizeCasualLeave,
   logLeaveAuditEvent
 } from '../../utils/leaveHelpers'
-import { notifySupervisorsOfLeaveRequest } from '../../utils/leaveNotificationService'
+import { notifySupervisorsOfLeaveRequest, sendLeaveRequestWebhook } from '../../utils/leaveNotificationService'
 import { 
   ArrowLeft, 
   CalendarDays, 
@@ -373,16 +373,26 @@ export const NewLeaveRequestPage = () => {
         details: `Applied for ${totalDays} day(s) of ${selectedType?.name || 'leave'} (${startDate} to ${endDate}). Reason: ${reason.trim()}`
       })
 
-      // DISPATCH EMAIL NOTIFICATION TO DEPARTMENT SUPERVISOR
+      // DISPATCH EMAIL NOTIFICATION TO DEPARTMENT SUPERVISOR & MAKE.COM WEBHOOK
       // Sends: employee name, period, and current outstanding leave balance
-      const notifyResult = await notifySupervisorsOfLeaveRequest({
-        leaveRequest: createdRequest,
-        employee: employeeObj,
-        leaveType: selectedType,
-        departmentName: employeeObj.departments?.name,
-        outstandingBalance: balanceInfo ? balanceInfo.remaining : undefined,
-        repProfile: profile
-      })
+      const [notifyResult] = await Promise.all([
+        notifySupervisorsOfLeaveRequest({
+          leaveRequest: createdRequest,
+          employee: employeeObj,
+          leaveType: selectedType,
+          departmentName: employeeObj.departments?.name,
+          outstandingBalance: balanceInfo ? balanceInfo.remaining : undefined,
+          repProfile: profile
+        }),
+        sendLeaveRequestWebhook({
+          employeeName: employeeObj.full_name,
+          leaveType: selectedType?.name || '',
+          daysRequested: daysNum,
+          startDate,
+          endDate,
+          reason: reason.trim()
+        })
+      ])
 
       // AUTOMATED SUPERVISOR NOTIFICATION FEEDBACK
       const supervisorInfo = notifyResult?.recipients?.[0] || 'the Department Supervisor'

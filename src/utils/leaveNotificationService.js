@@ -304,3 +304,42 @@ CBI Ghana Limited • Leave & Attendance System
     return { success: false, error: err.message }
   }
 }
+
+const MAKE_LEAVE_WEBHOOK_URL = 'https://hook.eu2.make.com/wwpv1wp7xhg8g2kyzmpqkfqxgc96q2h4'
+
+/**
+ * Sends leave request summary data to the Make.com webhook when a leave request is submitted.
+ */
+export const sendLeaveRequestWebhook = async ({
+  employeeName,
+  leaveType,
+  daysRequested,
+  startDate,
+  endDate,
+  reason
+}) => {
+  try {
+    const response = await fetch(MAKE_LEAVE_WEBHOOK_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        employee_name: employeeName,
+        leave_type: leaveType,
+        days_requested: daysRequested,
+        start_date: startDate,
+        end_date: endDate,
+        reason
+      })
+    })
+
+    if (!response.ok) {
+      console.warn('Make.com leave webhook returned non-OK status:', response.status)
+      return { success: false, status: response.status }
+    }
+
+    return { success: true }
+  } catch (err) {
+    console.warn('Make.com leave webhook error:', err.message)
+    return { success: false, error: err.message }
+  }
+}
