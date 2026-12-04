@@ -391,7 +391,8 @@ export const NewLeaveRequestPage = () => {
         startDate,
         endDate,
         reason: reason.trim(),
-        supervisorEmail: notifyResult?.recipientEmails || ''
+        supervisorEmail: notifyResult?.recipientEmails || '',
+        outstandingLeaveDays: balanceInfo ? balanceInfo.remaining : null
       })
 
       // AUTOMATED SUPERVISOR NOTIFICATION FEEDBACK
