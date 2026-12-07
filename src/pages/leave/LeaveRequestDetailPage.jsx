@@ -4,6 +4,7 @@ import { supabase } from '../../supabase/client'
 import { useAuth } from '../../context/AuthContext'
 import { isAdmin, isRep, isSupervisor } from '../../utils/roleHelpers'
 import { canReviewLeave, canCancelLeave, LEAVE_STATUS_COLORS, getEntitlementBreakdown, logLeaveAuditEvent } from '../../utils/leaveHelpers'
+import { sendLeaveReviewWebhook } from '../../utils/leaveNotificationService'
 import { 
   ArrowLeft, 
   CalendarDays, 
@@ -55,6 +56,7 @@ export const LeaveRequestDetailPage = () => {
   const [savingEdit, setSavingEdit] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [employeeEmailFallback, setEmployeeEmailFallback] = useState('')
 
   const fetchRequest = async () => {
     setLoading(true)
@@ -82,6 +84,8 @@ export const LeaveRequestDetailPage = () => {
           .select('*, departments(name)')
           .or(`id.eq.${data.employee_id},staff_id.eq.${data.employee_id}`)
           .maybeSingle()
+
+        setEmployeeEmailFallback(empProfile?.email || '')
 
         const staffId = empProfile?.staff_id || data.employee_id
         const { data: customBal } = await supabase
@@ -194,14 +198,15 @@ export const LeaveRequestDetailPage = () => {
 
     setSubmittingReview(true)
     try {
+      const reviewedAt = new Date().toISOString()
       const { error } = await supabase
         .from('leave_requests')
         .update({
           status: decision,
           reviewed_by: profile.id,
-          reviewed_at: new Date().toISOString(),
+          reviewed_at: reviewedAt,
           review_comment: reviewComment.trim() || null,
-          updated_at: new Date().toISOString()
+          updated_at: reviewedAt
         })
         .eq('id', request.id)
 
@@ -225,6 +230,15 @@ export const LeaveRequestDetailPage = () => {
         details: reviewComment.trim()
           ? `${decision} by ${profile.full_name} (${profile.role}). Note: "${reviewComment.trim()}"`
           : `${decision} by ${profile.full_name} (${profile.role}) — ${request.total_days} day(s)`
+      })
+
+      await sendLeaveReviewWebhook({
+        employeeName: request.employee_name,
+        employeeEmail: request.employee_email || employeeEmailFallback || '',
+        repEmail: request.rep_email || request.captured_by_profile?.email || '',
+        decision,
+        approvalDateTime: reviewedAt,
+        declineReason: decision === 'Declined' ? reviewComment.trim() : ''
       })
 
       toast.success(`Leave request ${decision.toLowerCase()} successfully.`)

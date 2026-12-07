@@ -306,11 +306,32 @@ CBI Ghana Limited • Leave & Attendance System
 }
 
 const MAKE_LEAVE_WEBHOOK_URL = 'https://hook.eu2.make.com/wwpv1wp7xhg8g2kyzmpqkfqxgc96q2h4'
+const MAKE_LEAVE_REVIEW_WEBHOOK_URL = 'https://hook.eu2.make.com/4y8qjw0au5t636ko4qpl8j012p8ustx8'
+
+const postToMakeWebhook = async (url, payload, label) => {
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+
+    if (!response.ok) {
+      console.warn(`Make.com ${label} webhook returned non-OK status:`, response.status)
+      return { success: false, status: response.status }
+    }
+
+    return { success: true }
+  } catch (err) {
+    console.warn(`Make.com ${label} webhook error:`, err.message)
+    return { success: false, error: err.message }
+  }
+}
 
 /**
  * Sends leave request summary data to the Make.com webhook when a leave request is submitted.
  */
-export const sendLeaveRequestWebhook = async ({
+export const sendLeaveRequestWebhook = ({
   employeeName,
   leaveType,
   daysRequested,
@@ -319,31 +340,42 @@ export const sendLeaveRequestWebhook = async ({
   reason,
   supervisorEmail,
   outstandingLeaveDays
-}) => {
-  try {
-    const response = await fetch(MAKE_LEAVE_WEBHOOK_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        employee_name: employeeName,
-        leave_type: leaveType,
-        days_requested: daysRequested,
-        start_date: startDate,
-        end_date: endDate,
-        reason,
-        supervisor_email: supervisorEmail || '',
-        outstanding_leave_days: outstandingLeaveDays ?? null
-      })
-    })
+}) =>
+  postToMakeWebhook(
+    MAKE_LEAVE_WEBHOOK_URL,
+    {
+      employee_name: employeeName,
+      leave_type: leaveType,
+      days_requested: daysRequested,
+      start_date: startDate,
+      end_date: endDate,
+      reason,
+      supervisor_email: supervisorEmail || '',
+      outstanding_leave_days: outstandingLeaveDays ?? null
+    },
+    'leave'
+  )
 
-    if (!response.ok) {
-      console.warn('Make.com leave webhook returned non-OK status:', response.status)
-      return { success: false, status: response.status }
-    }
-
-    return { success: true }
-  } catch (err) {
-    console.warn('Make.com leave webhook error:', err.message)
-    return { success: false, error: err.message }
-  }
-}
+/**
+ * Sends leave approval/decline decision data to the Make.com webhook.
+ */
+export const sendLeaveReviewWebhook = ({
+  employeeName,
+  employeeEmail,
+  repEmail,
+  decision,
+  approvalDateTime,
+  declineReason
+}) =>
+  postToMakeWebhook(
+    MAKE_LEAVE_REVIEW_WEBHOOK_URL,
+    {
+      employee_name: employeeName,
+      employee_email: employeeEmail || '',
+      rep_email: repEmail || '',
+      decision,
+      approval_date_time: approvalDateTime,
+      decline_reason: decision === 'Declined' ? (declineReason || '') : ''
+    },
+    'leave review'
+  )

@@ -4,6 +4,7 @@ import { supabase } from '../../supabase/client'
 import { useAuth } from '../../context/AuthContext'
 import { isAdmin, isRep, isSupervisor } from '../../utils/roleHelpers'
 import { canApplyLeave, canReviewLeave, LEAVE_STATUS_COLORS, getEntitlementBreakdown, isEligibleForLeave, logLeaveAuditEvent } from '../../utils/leaveHelpers'
+import { sendLeaveReviewWebhook } from '../../utils/leaveNotificationService'
 import * as XLSX from 'xlsx'
 import { 
   PlusCircle, 
@@ -91,7 +92,7 @@ export const LeaveRequestsPage = () => {
           *,
           departments (name),
           leave_types (name, default_days),
-          captured_by_profile:profiles!leave_requests_captured_by_fkey (full_name, role),
+          captured_by_profile:profiles!leave_requests_captured_by_fkey (full_name, role, email),
           reviewed_by_profile:profiles!leave_requests_reviewed_by_fkey (full_name, role)
         `)
         .order('captured_at', { ascending: false })
@@ -115,7 +116,7 @@ export const LeaveRequestsPage = () => {
       // Fetch employee metadata for dynamic entitlement calculation
       const { data: emps } = await supabase
         .from('profiles')
-        .select('id, full_name, staff_id, date_of_engagement, native_status, department_id')
+        .select('id, full_name, staff_id, email, date_of_engagement, native_status, department_id')
       const mapping = new Map()
       ;(emps || []).forEach(e => {
         mapping.set(e.id, e)
@@ -244,14 +245,15 @@ export const LeaveRequestsPage = () => {
 
     setSubmittingReview(true)
     try {
+      const reviewedAt = new Date().toISOString()
       const { error } = await supabase
         .from('leave_requests')
         .update({
           status: reviewDecision,
           reviewed_by: profile.id,
-          reviewed_at: new Date().toISOString(),
+          reviewed_at: reviewedAt,
           review_comment: reviewComment.trim() || null,
-          updated_at: new Date().toISOString()
+          updated_at: reviewedAt
         })
         .eq('id', activeRequest.id)
 
@@ -275,6 +277,16 @@ export const LeaveRequestsPage = () => {
         details: reviewComment.trim()
           ? `${reviewDecision} by ${profile.full_name} (${profile.role}). Note: "${reviewComment.trim()}"`
           : `${reviewDecision} by ${profile.full_name} (${profile.role}) — ${activeRequest.total_days} day(s)`
+      })
+
+      const empProfile = empMap.get(activeRequest.employee_id) || empMap.get(activeRequest.employee_name)
+      await sendLeaveReviewWebhook({
+        employeeName: activeRequest.employee_name,
+        employeeEmail: activeRequest.employee_email || empProfile?.email || '',
+        repEmail: activeRequest.rep_email || activeRequest.captured_by_profile?.email || '',
+        decision: reviewDecision,
+        approvalDateTime: reviewedAt,
+        declineReason: reviewDecision === 'Declined' ? reviewComment.trim() : ''
       })
 
       toast.success(

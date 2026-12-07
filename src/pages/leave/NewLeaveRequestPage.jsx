@@ -49,6 +49,8 @@ export const NewLeaveRequestPage = () => {
   const [searchParams] = useSearchParams()
   const preselectedEmpId = searchParams.get('employeeId') || ''
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(preselectedEmpId)
+  const [employeeEmail, setEmployeeEmail] = useState('')
+  const [repEmail, setRepEmail] = useState('')
   const [selectedLeaveTypeId, setSelectedLeaveTypeId] = useState('')
   const [startDate, setStartDate] = useState(format(addDays(new Date(), 1), 'yyyy-MM-dd'))
   const [endDate, setEndDate] = useState(format(addDays(new Date(), 5), 'yyyy-MM-dd'))
@@ -82,6 +84,7 @@ export const NewLeaveRequestPage = () => {
             id,
             full_name,
             staff_id,
+            email,
             department_id,
             company,
             date_of_engagement,
@@ -104,9 +107,16 @@ export const NewLeaveRequestPage = () => {
         const eligibleEmployees = (empData || []).filter(isEligibleForLeave)
         setEmployees(eligibleEmployees)
 
+        if (profile?.email) {
+          setRepEmail(prev => prev || profile.email)
+        }
+
         if (preselectedEmpId && eligibleEmployees.some(e => e.id === preselectedEmpId || e.staff_id === preselectedEmpId)) {
           const matched = eligibleEmployees.find(e => e.id === preselectedEmpId || e.staff_id === preselectedEmpId)
-          if (matched) setSelectedEmployeeId(matched.id)
+          if (matched) {
+            setSelectedEmployeeId(matched.id)
+            if (matched.email) setEmployeeEmail(matched.email)
+          }
         }
 
         // 2. Fetch active leave types
@@ -276,6 +286,16 @@ export const NewLeaveRequestPage = () => {
       return
     }
 
+    if (!employeeEmail.trim()) {
+      toast.error("Please enter the employee's email address.")
+      return
+    }
+
+    if (!repEmail.trim()) {
+      toast.error('Please enter the departmental Rep email address.')
+      return
+    }
+
     const employeeObj = employees.find(e => e.id === selectedEmployeeId)
     if (!employeeObj) {
       toast.error('Selected employee details not found.')
@@ -332,6 +352,8 @@ export const NewLeaveRequestPage = () => {
       const payload = {
         employee_name: employeeObj.full_name,
         employee_id: employeeObj.staff_id || employeeObj.id,
+        employee_email: employeeEmail.trim(),
+        rep_email: repEmail.trim(),
         department_id: employeeObj.department_id || profile.department_id,
         leave_type_id: selectedLeaveTypeId,
         start_date: startDate,
@@ -346,10 +368,24 @@ export const NewLeaveRequestPage = () => {
         captured_at: new Date().toISOString()
       }
 
-      const { data: insertedData, error } = await supabase
+      let { data: insertedData, error } = await supabase
         .from('leave_requests')
         .insert(payload)
         .select()
+
+      // Graceful fallback if DB migration for email columns has not been applied yet
+      if (error && /employee_email|rep_email/i.test(error.message || '')) {
+        console.warn('Email columns missing on leave_requests; retrying without them:', error.message)
+        const fallbackPayload = { ...payload }
+        delete fallbackPayload.employee_email
+        delete fallbackPayload.rep_email
+        const retryRes = await supabase
+          .from('leave_requests')
+          .insert(fallbackPayload)
+          .select()
+        insertedData = retryRes.data
+        error = retryRes.error
+      }
 
       if (error) throw error
 
@@ -492,7 +528,12 @@ export const NewLeaveRequestPage = () => {
                   <select
                     required
                     value={selectedEmployeeId}
-                    onChange={(e) => setSelectedEmployeeId(e.target.value)}
+                    onChange={(e) => {
+                      const empId = e.target.value
+                      setSelectedEmployeeId(empId)
+                      const matched = employees.find(emp => emp.id === empId)
+                      setEmployeeEmail(matched?.email || '')
+                    }}
                     className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#006939] bg-white font-medium text-gray-800"
                   >
                     <option value="">-- Choose Employee --</option>
@@ -521,6 +562,36 @@ export const NewLeaveRequestPage = () => {
                     </div>
                   </div>
                 )}
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                    Employee Email Address *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={employeeEmail}
+                    onChange={(e) => setEmployeeEmail(e.target.value)}
+                    placeholder="e.g. employee@cbi-africa.com"
+                    className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#006939]"
+                  />
+                  <p className="text-[11px] text-gray-400 mt-1">Email address of the employee applying for leave.</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                    Departmental Rep Email Address *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={repEmail}
+                    onChange={(e) => setRepEmail(e.target.value)}
+                    placeholder="e.g. rep@cbi-africa.com"
+                    className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#006939]"
+                  />
+                  <p className="text-[11px] text-gray-400 mt-1">Email address of the departmental representative.</p>
+                </div>
               </div>
             )}
           </div>
@@ -579,6 +650,36 @@ export const NewLeaveRequestPage = () => {
                     </div>
                   </div>
                 )}
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                    Employee Email Address *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={employeeEmail}
+                    onChange={(e) => setEmployeeEmail(e.target.value)}
+                    placeholder="e.g. employee@cbi-africa.com"
+                    className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#006939]"
+                  />
+                  <p className="text-[11px] text-gray-400 mt-1">Email address of the employee applying for leave.</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+                    Departmental Rep Email Address *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={repEmail}
+                    onChange={(e) => setRepEmail(e.target.value)}
+                    placeholder="e.g. rep@cbi-africa.com"
+                    className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#006939]"
+                  />
+                  <p className="text-[11px] text-gray-400 mt-1">Email address of the departmental representative.</p>
+                </div>
               </div>
 
               {/* Live Balance Card */}

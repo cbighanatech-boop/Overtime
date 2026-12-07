@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   employee_name TEXT NOT NULL,
   employee_id TEXT NOT NULL,
+  employee_email TEXT,
+  rep_email TEXT,
   department_id UUID NOT NULL REFERENCES departments(id) ON DELETE CASCADE,
   leave_type_id UUID NOT NULL REFERENCES leave_types(id) ON DELETE RESTRICT,
   start_date DATE NOT NULL,
