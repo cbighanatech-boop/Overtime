@@ -307,6 +307,7 @@ CBI Ghana Limited • Leave & Attendance System
 
 const MAKE_LEAVE_WEBHOOK_URL = 'https://hook.eu2.make.com/wwpv1wp7xhg8g2kyzmpqkfqxgc96q2h4'
 const MAKE_LEAVE_REVIEW_WEBHOOK_URL = 'https://hook.eu2.make.com/4y8qjw0au5t636ko4qpl8j012p8ustx8'
+const MAKE_LEAVE_PLANNER_WEBHOOK_URL = 'https://hook.eu2.make.com/34f9nctbk566tanj9i6yai7czwae9qir'
 
 const postToMakeWebhook = async (url, payload, label) => {
   try {
@@ -363,6 +364,7 @@ export const sendLeaveReviewWebhook = ({
   employeeName,
   employeeEmail,
   repEmail,
+  daysRequested,
   decision,
   approvalDateTime,
   declineReason
@@ -373,9 +375,27 @@ export const sendLeaveReviewWebhook = ({
       employee_name: employeeName,
       employee_email: employeeEmail || '',
       rep_email: repEmail || '',
+      days_requested: daysRequested ?? null,
       decision,
       approval_date_time: approvalDateTime,
       decline_reason: decision === 'Declined' ? (declineReason || '') : ''
     },
     'leave review'
   )
+
+/**
+ * Sends scheduled Leave Planner employee bundles sequentially (one after the other)
+ * to the Make.com webhook.
+ */
+export const sendLeavePlannerBundles = async (bundles = []) => {
+  const results = []
+  for (const bundle of bundles) {
+    const res = await postToMakeWebhook(MAKE_LEAVE_PLANNER_WEBHOOK_URL, bundle, 'leave planner')
+    results.push({ employee_name: bundle.employee_name, ...res })
+  }
+  return {
+    total: bundles.length,
+    sent: results.filter(r => r.success).length,
+    results
+  }
+}

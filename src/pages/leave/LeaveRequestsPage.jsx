@@ -284,6 +284,7 @@ export const LeaveRequestsPage = () => {
         employeeName: activeRequest.employee_name,
         employeeEmail: activeRequest.employee_email || empProfile?.email || '',
         repEmail: activeRequest.rep_email || activeRequest.captured_by_profile?.email || '',
+        daysRequested: activeRequest.total_days,
         decision: reviewDecision,
         approvalDateTime: reviewedAt,
         declineReason: reviewDecision === 'Declined' ? reviewComment.trim() : ''

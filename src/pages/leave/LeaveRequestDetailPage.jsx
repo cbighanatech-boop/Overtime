@@ -236,6 +236,7 @@ export const LeaveRequestDetailPage = () => {
         employeeName: request.employee_name,
         employeeEmail: request.employee_email || employeeEmailFallback || '',
         repEmail: request.rep_email || request.captured_by_profile?.email || '',
+        daysRequested: request.total_days,
         decision,
         approvalDateTime: reviewedAt,
         declineReason: decision === 'Declined' ? reviewComment.trim() : ''

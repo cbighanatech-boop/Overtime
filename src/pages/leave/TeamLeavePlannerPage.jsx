@@ -11,6 +11,7 @@ import {
   LEAVE_YEARS,
   logLeaveAuditEvent
 } from '../../utils/leaveHelpers'
+import { sendLeavePlannerBundles } from '../../utils/leaveNotificationService'
 import * as XLSX from 'xlsx'
 import { 
   CalendarRange, 
@@ -33,7 +34,9 @@ import {
   Edit3,
   X,
   Check,
-  MessageSquare
+  MessageSquare,
+  Send,
+  Clock
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { format } from 'date-fns'
@@ -61,6 +64,14 @@ export const TeamLeavePlannerPage = () => {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [sendingReminders, setSendingReminders] = useState(false)
+  const [reminderMonth, setReminderMonth] = useState(new Date().getMonth() + 1)
+  const [repsByDept, setRepsByDept] = useState({})
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false)
+  const [savingSchedule, setSavingSchedule] = useState(false)
+  const [scheduleEnabled, setScheduleEnabled] = useState(true)
+  const [scheduleDays, setScheduleDays] = useState([1, 15])
+  const [scheduleTime, setScheduleTime] = useState('08:00')
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
 
   // Filters
@@ -109,6 +120,7 @@ export const TeamLeavePlannerPage = () => {
           id, 
           staff_id, 
           full_name, 
+          email,
           company, 
           department_id, 
           date_of_engagement, 
@@ -128,6 +140,48 @@ export const TeamLeavePlannerPage = () => {
 
       const eligible = (empData || []).filter(isEligibleForLeave)
       setEmployees(eligible)
+
+      // Fetch active Departmental Reps (for monthly reminder webhook bundles)
+      const { data: repProfiles } = await supabase
+        .from('profiles')
+        .select('department_id, email, role')
+        .eq('is_active', true)
+        .ilike('role', 'rep')
+
+      const repMap = {}
+      ;(repProfiles || []).forEach(r => {
+        if (r.department_id && r.email) {
+          repMap[r.department_id] = repMap[r.department_id]
+            ? `${repMap[r.department_id]}, ${r.email}`
+            : r.email
+        }
+      })
+      setRepsByDept(repMap)
+
+      // Fetch Admin-configured monthly reminder schedule
+      try {
+        const { data: schedData, error: schedErr } = await supabase
+          .from('leave_planner_reminder_settings')
+          .select('*')
+          .eq('id', 'default')
+          .maybeSingle()
+
+        if (!schedErr && schedData) {
+          setScheduleEnabled(Boolean(schedData.is_enabled))
+          setScheduleDays(Array.isArray(schedData.days_of_month) && schedData.days_of_month.length > 0 ? schedData.days_of_month : [1, 15])
+          setScheduleTime(schedData.send_time || '08:00')
+        } else {
+          const cachedSched = localStorage.getItem('cbi_leave_planner_schedule')
+          if (cachedSched) {
+            const parsed = JSON.parse(cachedSched)
+            setScheduleEnabled(Boolean(parsed.is_enabled))
+            setScheduleDays(Array.isArray(parsed.days_of_month) ? parsed.days_of_month : [1, 15])
+            setScheduleTime(parsed.send_time || '08:00')
+          }
+        }
+      } catch (_) {
+        // Table optional until migration is run
+      }
 
       // 3. Fetch approved leave requests for the selected year
       const yearStart = `${selectedYear}-01-01`
@@ -439,6 +493,104 @@ export const TeamLeavePlannerPage = () => {
     }
   }
 
+  // ── 5b. Dispatch Monthly Leave Planner Webhook Bundles ─────────────────────
+  const handleSendMonthlyPlannerBundles = async () => {
+    const monthObj = MONTHS.find(m => m.num === Number(reminderMonth))
+    const monthKey = String(reminderMonth)
+
+    const scheduledBundles = []
+    for (const emp of employees) {
+      const staffId = emp.staff_id || emp.full_name
+      const plan = plans[staffId] || {}
+      const alloc = plan.monthAllocations || {}
+      const plannedDays = Number(alloc[monthKey] ?? alloc[Number(reminderMonth)] ?? 0)
+      if (plannedDays > 0) {
+        scheduledBundles.push({
+          employee_name: emp.full_name,
+          department: emp.departments?.name || '',
+          rep_email: repsByDept[emp.department_id] || '',
+          employee_email: emp.email || '',
+          month: monthObj?.name || monthKey,
+          month_number: Number(reminderMonth),
+          year: selectedYear,
+          planned_days: plannedDays
+        })
+      }
+    }
+
+    if (scheduledBundles.length === 0) {
+      toast(`No employees are scheduled for leave in ${monthObj?.name || 'this month'} ${selectedYear}.`, { icon: 'ℹ️' })
+      return
+    }
+
+    setSendingReminders(true)
+    try {
+      const res = await sendLeavePlannerBundles(scheduledBundles)
+      if (res.sent === res.total) {
+        toast.success(`Sent ${res.sent} scheduled leave bundle(s) for ${monthObj?.name} ${selectedYear} to Make.com!`)
+      } else {
+        toast(`Sent ${res.sent} of ${res.total} leave bundle(s) for ${monthObj?.name} ${selectedYear}.`, { icon: '⚠️' })
+      }
+    } catch (err) {
+      console.error('Planner reminder dispatch error:', err)
+      toast.error('Failed to send monthly leave planner reminders.')
+    } finally {
+      setSendingReminders(false)
+    }
+  }
+
+  const toggleScheduleDay = (day) => {
+    setScheduleDays(prev =>
+      prev.includes(day)
+        ? prev.filter(d => d !== day)
+        : [...prev, day].sort((a, b) => a - b)
+    )
+  }
+
+  const handleSaveSchedule = async () => {
+    if (scheduleEnabled && scheduleDays.length === 0) {
+      toast.error('Please select at least one date of the month.')
+      return
+    }
+
+    setSavingSchedule(true)
+    const payload = {
+      id: 'default',
+      is_enabled: scheduleEnabled,
+      days_of_month: scheduleDays,
+      send_time: scheduleTime || '08:00',
+      updated_by: profile?.id || null,
+      updated_at: new Date().toISOString()
+    }
+
+    try {
+      localStorage.setItem('cbi_leave_planner_schedule', JSON.stringify(payload))
+    } catch (_) {}
+
+    try {
+      const { error } = await supabase
+        .from('leave_planner_reminder_settings')
+        .upsert(payload, { onConflict: 'id' })
+
+      if (error) {
+        console.warn('Schedule settings table warning:', error.message)
+        toast.success('Schedule saved locally! (Run migration for cloud cron sync)')
+      } else {
+        toast.success(
+          scheduleEnabled
+            ? `Schedule saved: Day(s) ${scheduleDays.join(', ')} at ${scheduleTime} UTC.`
+            : 'Automated monthly reminder schedule disabled.'
+        )
+      }
+      setScheduleModalOpen(false)
+    } catch (err) {
+      console.error('Save schedule error:', err)
+      toast.error('Failed to save schedule settings.')
+    } finally {
+      setSavingSchedule(false)
+    }
+  }
+
   // ── 6. Filter Employees ────────────────────────────────────────────────────
   const filteredEmployees = useMemo(() => {
     return employees.filter(emp => {
@@ -531,6 +683,41 @@ export const TeamLeavePlannerPage = () => {
             {exporting ? <Loader2 size={15} className="animate-spin" /> : <FileSpreadsheet size={15} className="text-emerald-700" />}
             <span>Export Roster</span>
           </button>
+
+          {/* Send Monthly Planner Bundles to Make.com Webhook */}
+          {(isAdmin(profile) || isSupervisor(profile)) && (
+            <div className="flex items-center gap-1.5 bg-white border border-gray-200 rounded-xl px-2 py-1 shadow-sm">
+              <select
+                value={reminderMonth}
+                onChange={(e) => setReminderMonth(Number(e.target.value))}
+                className="text-xs font-bold text-gray-700 bg-transparent focus:outline-none px-1.5 py-1"
+                title="Target month for leave planner webhook"
+              >
+                {MONTHS.map(m => (
+                  <option key={m.num} value={m.num}>{m.short}</option>
+                ))}
+              </select>
+              <button
+                onClick={handleSendMonthlyPlannerBundles}
+                disabled={sendingReminders || loading}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#006939] hover:bg-[#004D2A] text-white font-bold text-xs transition-all disabled:opacity-50"
+                title="Send scheduled employees for this month to Make.com webhook"
+              >
+                {sendingReminders ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                <span>{sendingReminders ? 'Sending...' : 'Send Reminders'}</span>
+              </button>
+              {isAdmin(profile) && (
+                <button
+                  onClick={() => setScheduleModalOpen(true)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs transition-all"
+                  title={`Automated schedule: ${scheduleEnabled ? `Day(s) ${scheduleDays.join(', ')} at ${scheduleTime} UTC` : 'Disabled'}`}
+                >
+                  <Clock size={13} className="text-[#006939]" />
+                  <span>Schedule</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Save Plan Button */}
           {userCanEdit && (
@@ -1155,6 +1342,111 @@ export const TeamLeavePlannerPage = () => {
               >
                 <Sparkles size={14} />
                 <span>Apply to Plan</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Admin Schedule Settings Modal ── */}
+      {scheduleModalOpen && isAdmin(profile) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 space-y-5 border border-gray-200">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Clock size={18} className="text-[#006939]" />
+                <h3 className="text-sm font-extrabold text-gray-900">
+                  Monthly Reminder Schedule
+                </h3>
+              </div>
+              <button
+                onClick={() => setScheduleModalOpen(false)}
+                className="p-1 text-gray-400 hover:text-gray-600 rounded-lg"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <label className="flex items-center justify-between p-3 rounded-xl bg-gray-50 border border-gray-200 cursor-pointer">
+                <div>
+                  <p className="font-bold text-gray-800">Enable Automated Dispatch</p>
+                  <p className="text-[11px] text-gray-500">Automatically send scheduled employee bundles each month.</p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={scheduleEnabled}
+                  onChange={(e) => setScheduleEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-[#006939]"
+                />
+              </label>
+
+              <div>
+                <label className="font-bold text-gray-700 block mb-1.5">
+                  Time of Day (UTC / GMT)
+                </label>
+                <input
+                  type="time"
+                  value={scheduleTime}
+                  onChange={(e) => setScheduleTime(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-xl text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#006939]"
+                />
+                <p className="text-[11px] text-gray-400 mt-1">
+                  Automated checks run hourly on the hour (UTC/GMT).
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="font-bold text-gray-700">
+                    Date(s) of Every Month ({scheduleDays.length} selected)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleDays([1, 15])}
+                    className="text-[11px] font-bold text-[#006939] hover:underline"
+                  >
+                    Reset (1st &amp; 15th)
+                  </button>
+                </div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {Array.from({ length: 31 }, (_, i) => i + 1).map(day => {
+                    const active = scheduleDays.includes(day)
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        onClick={() => toggleScheduleDay(day)}
+                        className={`py-1.5 rounded-lg text-xs font-bold border transition-all ${
+                          active
+                            ? 'bg-[#006939] text-white border-[#006939] shadow-xs'
+                            : 'bg-white text-gray-700 border-gray-200 hover:border-[#006939]/50'
+                        }`}
+                      >
+                        {day}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+              <button
+                type="button"
+                onClick={() => setScheduleModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveSchedule}
+                disabled={savingSchedule}
+                className="px-5 py-2 rounded-xl bg-[#006939] hover:bg-[#004D2A] text-white font-bold text-xs shadow-md flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {savingSchedule ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                <span>{savingSchedule ? 'Saving...' : 'Save Schedule'}</span>
               </button>
             </div>
           </div>
