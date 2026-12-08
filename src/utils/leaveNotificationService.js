@@ -404,3 +404,199 @@ export const sendLeavePlannerBundles = async (bundles = [], { month, monthNumber
     total: bundles.length
   }
 }
+
+const MONTH_NAMES_LIST = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+]
+
+const parsePlannerDoe = (raw) => {
+  if (!raw) return null
+  const str = String(raw).trim()
+  const iso = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
+  if (iso) return { year: Number(iso[1]), month: Number(iso[2]) }
+  const dmy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/)
+  if (dmy) return { year: Number(dmy[3]), month: Number(dmy[2]) }
+  const d = new Date(str)
+  if (!Number.isNaN(d.getTime())) return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 }
+  return null
+}
+
+const computePlannerEntitlement = (emp, forYear) => {
+  if (!emp) return 21
+  const isNonNative = (emp.native_status || '').toString().trim().toLowerCase() === 'non-native'
+  const monthlyRate = isNonNative ? 2.0 : 1.75
+  const baseDays = isNonNative ? 24 : 21
+  const parsed = parsePlannerDoe(emp.date_of_engagement)
+  if (!parsed) return baseDays
+  if (parsed.year === forYear) {
+    return Math.round(Math.max(0, 12 - parsed.month + 1) * monthlyRate * 100) / 100
+  }
+  if (parsed.year > forYear) return 0
+  const tenure = Math.max(0, forYear - parsed.year)
+  const bonus = tenure === 3 || tenure === 4 ? 3 : tenure >= 5 ? 4 : 0
+  return baseDays + bonus
+}
+
+/**
+ * Automatic client-side scheduler check (runs for Admins while in the Leave App).
+ * Dispatches scheduled Leave Planner bundles automatically once the configured date & UTC time arrive.
+ */
+export const runScheduledLeavePlannerCheck = async () => {
+  try {
+    const now = new Date()
+    const todayDateStr = now.toISOString().slice(0, 10)
+    const lockKey = `cbi_leave_planner_sent_${todayDateStr}`
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(lockKey) === '1') {
+      return { skipped: true, reason: 'Already dispatched today (local lock).' }
+    }
+
+    let settings = null
+    const { data: dbSettings, error: dbErr } = await supabase
+      .from('leave_planner_reminder_settings')
+      .select('*')
+      .eq('id', 'default')
+      .maybeSingle()
+
+    if (!dbErr && dbSettings) {
+      settings = dbSettings
+    } else if (typeof localStorage !== 'undefined') {
+      const cached = localStorage.getItem('cbi_leave_planner_schedule')
+      if (cached) settings = JSON.parse(cached)
+    }
+
+    if (!settings || !settings.is_enabled) {
+      return { skipped: true, reason: 'Schedule disabled or not configured.' }
+    }
+
+    const todayDay = now.getUTCDate()
+    const configuredDays = Array.isArray(settings.days_of_month) ? settings.days_of_month : [1, 15]
+    if (!configuredDays.includes(todayDay)) {
+      return { skipped: true, reason: 'Today is not a scheduled day.' }
+    }
+
+    const [cfgHourStr = '8', cfgMinStr = '0'] = String(settings.send_time || '08:00').split(':')
+    const cfgMinutes = parseInt(cfgHourStr, 10) * 60 + parseInt(cfgMinStr, 10)
+    const currentMinutes = now.getUTCHours() * 60 + now.getUTCMinutes()
+    if (Number.isNaN(cfgMinutes) || currentMinutes < cfgMinutes) {
+      return { skipped: true, reason: 'Before scheduled time.' }
+    }
+
+    const lastSentDateStr = settings.last_sent_at ? new Date(settings.last_sent_at).toISOString().slice(0, 10) : null
+    if (lastSentDateStr === todayDateStr) {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(lockKey, '1')
+      return { skipped: true, reason: 'Already dispatched today.' }
+    }
+
+    // Set local lock immediately to prevent concurrent interval runs
+    if (typeof localStorage !== 'undefined') localStorage.setItem(lockKey, '1')
+
+    const targetYear = now.getUTCFullYear()
+    const targetMonth = now.getUTCMonth() + 1
+    const monthStr = String(targetMonth)
+
+    const [
+      { data: plans },
+      { data: profiles },
+      { data: departments },
+      { data: leaveTypes },
+      { data: approvedReqs },
+      { data: customBals }
+    ] = await Promise.all([
+      supabase.from('leave_plans').select('*').eq('year', targetYear),
+      supabase
+        .from('profiles')
+        .select('id, staff_id, full_name, email, role, department_id, date_of_engagement, native_status, is_active')
+        .eq('is_active', true),
+      supabase.from('departments').select('id, name'),
+      supabase.from('leave_types').select('id, name'),
+      supabase
+        .from('leave_requests')
+        .select('employee_id, employee_name, leave_type_id, total_days')
+        .eq('status', 'Approved')
+        .gte('start_date', `${targetYear}-01-01`)
+        .lte('start_date', `${targetYear}-12-31`),
+      supabase.from('leave_balances').select('employee_id, leave_type_id, entitled_days').eq('year', targetYear)
+    ])
+
+    const annualTypeId = (leaveTypes || []).find(
+      lt => (lt.name || '').trim().toLowerCase() === 'annual leave'
+    )?.id
+    const deptMap = new Map((departments || []).map(d => [d.id, d.name]))
+    const profileByStaffId = new Map()
+    const profileByName = new Map()
+    const repsByDept = new Map()
+
+    for (const p of profiles || []) {
+      if (p.staff_id) profileByStaffId.set(p.staff_id, p)
+      if (p.full_name) profileByName.set(p.full_name.trim().toLowerCase(), p)
+      if ((p.role || '').toLowerCase() === 'rep' && p.department_id && p.email) {
+        const list = repsByDept.get(p.department_id) || []
+        list.push(p.email)
+        repsByDept.set(p.department_id, list)
+      }
+    }
+
+    const bundles = (plans || [])
+      .filter(plan => {
+        const alloc = plan.month_allocations || {}
+        return Number(alloc[monthStr] ?? alloc[targetMonth] ?? 0) > 0
+      })
+      .map(plan => {
+        const empProfile =
+          profileByStaffId.get(plan.employee_id) ||
+          profileByName.get((plan.employee_name || '').trim().toLowerCase())
+
+        const deptId = plan.department_id || empProfile?.department_id || null
+        const alloc = plan.month_allocations || {}
+        const plannedDays = Number(alloc[monthStr] ?? alloc[targetMonth] ?? 0)
+        const staffKey = empProfile?.staff_id || plan.employee_id
+
+        const customEnt = (customBals || []).find(
+          b => b.employee_id === staffKey && (!annualTypeId || b.leave_type_id === annualTypeId)
+        )
+        const entitled = customEnt && customEnt.entitled_days !== null && customEnt.entitled_days !== undefined
+          ? Number(customEnt.entitled_days)
+          : computePlannerEntitlement(empProfile, targetYear)
+
+        const approvedDays = (approvedReqs || [])
+          .filter(r =>
+            (!annualTypeId || r.leave_type_id === annualTypeId) &&
+            (r.employee_id === staffKey || r.employee_name === (plan.employee_name || empProfile?.full_name))
+          )
+          .reduce((sum, r) => sum + Number(r.total_days || 0), 0)
+
+        return {
+          employee_name: plan.employee_name || empProfile?.full_name || '',
+          department: (deptId && deptMap.get(deptId)) || '',
+          rep_email: (deptId && repsByDept.get(deptId)?.join(', ')) || '',
+          employee_email: empProfile?.email || '',
+          month: MONTH_NAMES_LIST[targetMonth - 1],
+          month_number: targetMonth,
+          year: targetYear,
+          planned_days: plannedDays,
+          outstanding_leave_balance: Math.max(0, Number((entitled - approvedDays).toFixed(2)))
+        }
+      })
+
+    const sendRes = await sendLeavePlannerBundles(bundles, {
+      month: MONTH_NAMES_LIST[targetMonth - 1],
+      monthNumber: targetMonth,
+      year: targetYear
+    })
+
+    if (sendRes.success) {
+      await supabase
+        .from('leave_planner_reminder_settings')
+        .update({ last_sent_at: now.toISOString(), updated_at: now.toISOString() })
+        .eq('id', 'default')
+    } else if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(lockKey)
+    }
+
+    return { dispatched: true, total: bundles.length, success: sendRes.success }
+  } catch (err) {
+    console.warn('Scheduled leave planner check error:', err.message)
+    return { error: err.message }
+  }
+}

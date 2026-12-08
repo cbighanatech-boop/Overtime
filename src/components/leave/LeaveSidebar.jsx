@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect } from 'react'
 import { NavLink, useNavigate, Link } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { 
@@ -21,10 +21,21 @@ import {
 } from 'lucide-react'
 import { isAdmin, isRep, isSupervisor } from '../../utils/roleHelpers'
 import { canApplyLeave } from '../../utils/leaveHelpers'
+import { runScheduledLeavePlannerCheck } from '../../utils/leaveNotificationService'
 
 export const LeaveSidebar = ({ collapsed, setCollapsed, mobileOpen, setMobileOpen }) => {
   const { profile, logout } = useAuth()
   const navigate = useNavigate()
+
+  // Automatic background scheduler check while Admin is in the Leave App
+  useEffect(() => {
+    if (!isAdmin(profile)) return
+    runScheduledLeavePlannerCheck()
+    const timer = setInterval(() => {
+      runScheduledLeavePlannerCheck()
+    }, 60 * 1000)
+    return () => clearInterval(timer)
+  }, [profile])
 
   const handleLogout = async () => {
     try {

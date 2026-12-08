@@ -72,15 +72,40 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: 'Month must be between 1 and 12.' })
     }
 
-    const supabase = createClient(supabaseUrl, supabaseKey)
+    const authHeader = req.headers?.authorization
+    const supabase = createClient(
+      supabaseUrl,
+      supabaseKey,
+      !process.env.SUPABASE_SERVICE_ROLE_KEY && authHeader
+        ? { global: { headers: { Authorization: authHeader } } }
+        : undefined
+    )
 
     // Check Admin-configured schedule unless forceRun is requested
     if (!forceRun) {
-      const { data: settings } = await supabase
+      const { data: settings, error: settingsErr } = await supabase
         .from('leave_planner_reminder_settings')
         .select('*')
         .eq('id', 'default')
         .maybeSingle()
+
+      if (settingsErr) {
+        return res.status(200).json({
+          success: false,
+          skipped: true,
+          using_service_role: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+          reason: `Could not read schedule settings (${settingsErr.message}). Ensure SUPABASE_SERVICE_ROLE_KEY is set in Vercel.`
+        })
+      }
+
+      if (!settings) {
+        return res.status(200).json({
+          success: false,
+          skipped: true,
+          using_service_role: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+          reason: 'Schedule settings row not found (or blocked by RLS — set SUPABASE_SERVICE_ROLE_KEY in Vercel).'
+        })
+      }
 
       if (settings) {
         if (!settings.is_enabled) {

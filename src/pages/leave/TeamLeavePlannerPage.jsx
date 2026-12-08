@@ -72,6 +72,8 @@ export const TeamLeavePlannerPage = () => {
   const [scheduleEnabled, setScheduleEnabled] = useState(true)
   const [scheduleDays, setScheduleDays] = useState([1, 15])
   const [scheduleTime, setScheduleTime] = useState('08:00')
+  const [cronTestResult, setCronTestResult] = useState(null)
+  const [testingCron, setTestingCron] = useState(false)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
 
   // Filters
@@ -618,6 +620,24 @@ export const TeamLeavePlannerPage = () => {
       toast.error('Failed to save schedule settings.')
     } finally {
       setSavingSchedule(false)
+    }
+  }
+
+  const handleTestServerCron = async () => {
+    setTestingCron(true)
+    setCronTestResult(null)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData?.session?.access_token
+      const res = await fetch('/api/leave-planner-reminders', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      })
+      const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
+      setCronTestResult(json)
+    } catch (err) {
+      setCronTestResult({ error: err.message })
+    } finally {
+      setTestingCron(false)
     }
   }
 
@@ -1461,24 +1481,43 @@ export const TeamLeavePlannerPage = () => {
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100">
               <button
                 type="button"
-                onClick={() => setScheduleModalOpen(false)}
-                className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs"
+                onClick={handleTestServerCron}
+                disabled={testingCron}
+                className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
+                title="Check server cron status and diagnostics"
               >
-                Cancel
+                {testingCron ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                <span>Check Cron</span>
               </button>
-              <button
-                type="button"
-                onClick={handleSaveSchedule}
-                disabled={savingSchedule}
-                className="px-5 py-2 rounded-xl bg-[#006939] hover:bg-[#004D2A] text-white font-bold text-xs shadow-md flex items-center gap-1.5 disabled:opacity-50"
-              >
-                {savingSchedule ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                <span>{savingSchedule ? 'Saving...' : 'Save Schedule'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setScheduleModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveSchedule}
+                  disabled={savingSchedule}
+                  className="px-5 py-2 rounded-xl bg-[#006939] hover:bg-[#004D2A] text-white font-bold text-xs shadow-md flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {savingSchedule ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                  <span>{savingSchedule ? 'Saving...' : 'Save Schedule'}</span>
+                </button>
+              </div>
             </div>
+
+            {cronTestResult && (
+              <div className="p-3 rounded-xl bg-gray-50 border border-gray-200 text-[11px] font-mono text-gray-700 space-y-1 overflow-x-auto">
+                <div className="font-sans font-bold text-gray-800">Server Cron Check Result:</div>
+                <pre className="whitespace-pre-wrap break-all">{JSON.stringify(cronTestResult, null, 2)}</pre>
+              </div>
+            )}
           </div>
         </div>
       )}
