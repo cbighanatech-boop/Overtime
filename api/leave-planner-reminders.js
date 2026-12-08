@@ -243,9 +243,13 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: webhookOk,
+      using_service_role: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+      current_utc_time: now.toISOString(),
       year: targetYear,
       month: MONTH_NAMES[targetMonth - 1],
       month_number: targetMonth,
+      plans_found: (plans || []).length,
+      profiles_found: (profiles || []).length,
       total_scheduled: bundles.length,
       webhook_status: webhookStatus,
       bundles
