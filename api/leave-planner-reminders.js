@@ -297,17 +297,22 @@ export default async function handler(req, res) {
       }
     })
 
-    let webhookOk = true
-    let webhookStatus = null
-    if (bundles.length > 0) {
+    const dispatchResults = []
+    for (const bundle of bundles) {
       const webhookRes = await fetch(MAKE_LEAVE_PLANNER_WEBHOOK_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bundles)
+        body: JSON.stringify(bundle)
       })
-      webhookOk = webhookRes.ok
-      webhookStatus = webhookRes.status
+      dispatchResults.push({
+        employee_name: bundle.employee_name,
+        ok: webhookRes.ok,
+        status: webhookRes.status
+      })
     }
+
+    const webhookOk = bundles.length === 0 || dispatchResults.every(r => r.ok)
+    const webhookStatus = dispatchResults.length > 0 ? dispatchResults[0].status : null
 
     if (!forceRun) {
       await supabase
@@ -326,7 +331,9 @@ export default async function handler(req, res) {
       plans_found: (plans || []).length,
       profiles_found: (profiles || []).length,
       total_scheduled: bundles.length,
+      sent: dispatchResults.filter(r => r.ok).length,
       webhook_status: webhookStatus,
+      results: dispatchResults,
       bundles
     })
   } catch (err) {
