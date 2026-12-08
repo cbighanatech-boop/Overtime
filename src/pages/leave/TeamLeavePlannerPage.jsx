@@ -591,21 +591,42 @@ export const TeamLeavePlannerPage = () => {
       is_enabled: scheduleEnabled,
       days_of_month: scheduleDays,
       send_time: scheduleTime || '08:00',
+      last_sent_at: null,
       updated_by: profile?.id || null,
       updated_at: new Date().toISOString()
     }
 
     try {
       localStorage.setItem('cbi_leave_planner_schedule', JSON.stringify(payload))
+      localStorage.removeItem(`cbi_leave_planner_sent_${new Date().toISOString().slice(0, 10)}`)
     } catch (_) {}
 
     try {
+      let savedOk = false
       const { error } = await supabase
         .from('leave_planner_reminder_settings')
         .upsert(payload, { onConflict: 'id' })
 
-      if (error) {
-        console.warn('Schedule settings table warning:', error.message)
+      if (!error) {
+        savedOk = true
+      } else {
+        // Fallback through server API (uses service role to bypass client RLS)
+        const { data: sessionData } = await supabase.auth.getSession()
+        const token = sessionData?.session?.access_token
+        if (token) {
+          const apiRes = await fetch('/api/leave-planner-reminders', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ action: 'save_schedule', ...payload })
+          })
+          if (apiRes.ok) savedOk = true
+        }
+      }
+
+      if (!savedOk) {
         toast.success('Schedule saved locally! (Run migration for cloud cron sync)')
       } else {
         toast.success(

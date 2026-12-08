@@ -78,9 +78,51 @@ export default async function handler(req, res) {
         : undefined
     )
 
+    // Handle Admin schedule save via service role (avoids client RLS issues)
+    if (req.method === 'POST' && req.body?.action === 'save_schedule') {
+      const token = authHeader?.replace(/^Bearer\s+/i, '').trim()
+      if (!token) {
+        return res.status(401).json({ success: false, error: 'Missing authorization token.' })
+      }
+      const { data: authData, error: authErr } = await supabase.auth.getUser(token)
+      if (authErr || !authData?.user) {
+        return res.status(401).json({ success: false, error: 'Invalid session token.' })
+      }
+      const { data: callerProfile } = await supabase
+        .from('profiles')
+        .select('id, role')
+        .eq('id', authData.user.id)
+        .maybeSingle()
+
+      if ((callerProfile?.role || '').toLowerCase() !== 'admin') {
+        return res.status(403).json({ success: false, error: 'Only Admins can update reminder schedule.' })
+      }
+
+      const scheduleRow = {
+        id: 'default',
+        is_enabled: Boolean(req.body.is_enabled),
+        days_of_month: Array.isArray(req.body.days_of_month) ? req.body.days_of_month : [1, 15],
+        send_time: String(req.body.send_time || '08:00'),
+        last_sent_at: null,
+        updated_by: callerProfile.id,
+        updated_at: new Date().toISOString()
+      }
+
+      const { data: savedRow, error: saveErr } = await supabase
+        .from('leave_planner_reminder_settings')
+        .upsert(scheduleRow, { onConflict: 'id' })
+        .select()
+        .single()
+
+      if (saveErr) {
+        return res.status(500).json({ success: false, error: saveErr.message })
+      }
+      return res.status(200).json({ success: true, settings: savedRow })
+    }
+
     // Check Admin-configured schedule unless forceRun is requested
     if (!forceRun) {
-      const { data: settings, error: settingsErr } = await supabase
+      let { data: settings, error: settingsErr } = await supabase
         .from('leave_planner_reminder_settings')
         .select('*')
         .eq('id', 'default')
@@ -91,17 +133,34 @@ export default async function handler(req, res) {
           success: false,
           skipped: true,
           using_service_role: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
-          reason: `Could not read schedule settings (${settingsErr.message}). Ensure SUPABASE_SERVICE_ROLE_KEY is set in Vercel.`
+          reason: `Could not read schedule settings (${settingsErr.message}). Ensure the table migration has been run.`
         })
       }
 
+      // Auto-create the default row if table exists but has no row yet
       if (!settings) {
-        return res.status(200).json({
-          success: false,
-          skipped: true,
-          using_service_role: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
-          reason: 'Schedule settings row not found (or blocked by RLS — set SUPABASE_SERVICE_ROLE_KEY in Vercel).'
-        })
+        const defaultRow = {
+          id: 'default',
+          is_enabled: true,
+          days_of_month: [1, 15],
+          send_time: '08:00',
+          updated_at: now.toISOString()
+        }
+        const { data: seededRow, error: seedErr } = await supabase
+          .from('leave_planner_reminder_settings')
+          .upsert(defaultRow, { onConflict: 'id' })
+          .select()
+          .maybeSingle()
+
+        if (seedErr || !seededRow) {
+          return res.status(200).json({
+            success: false,
+            skipped: true,
+            using_service_role: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+            reason: `Schedule settings row missing and could not auto-create (${seedErr?.message || 'check SUPABASE_SERVICE_ROLE_KEY'}).`
+          })
+        }
+        settings = seededRow
       }
 
       if (settings) {
@@ -244,13 +303,7 @@ export default async function handler(req, res) {
       const webhookRes = await fetch(MAKE_LEAVE_PLANNER_WEBHOOK_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          month: MONTH_NAMES[targetMonth - 1],
-          month_number: targetMonth,
-          year: targetYear,
-          total_employees: bundles.length,
-          bundles
-        })
+        body: JSON.stringify(bundles)
       })
       webhookOk = webhookRes.ok
       webhookStatus = webhookRes.status
