@@ -12,6 +12,34 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December'
 ]
 
+const parseDoe = (raw) => {
+  if (!raw) return null
+  const str = String(raw).trim()
+  const iso = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
+  if (iso) return { year: Number(iso[1]), month: Number(iso[2]) }
+  const dmy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/)
+  if (dmy) return { year: Number(dmy[3]), month: Number(dmy[2]) }
+  const d = new Date(str)
+  if (!Number.isNaN(d.getTime())) return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 }
+  return null
+}
+
+const computeAnnualEntitlement = (emp, forYear) => {
+  if (!emp) return 21
+  const isNonNative = (emp.native_status || '').toString().trim().toLowerCase() === 'non-native'
+  const monthlyRate = isNonNative ? 2.0 : 1.75
+  const baseDays = isNonNative ? 24 : 21
+  const parsed = parseDoe(emp.date_of_engagement)
+  if (!parsed) return baseDays
+  if (parsed.year === forYear) {
+    return Math.round(Math.max(0, 12 - parsed.month + 1) * monthlyRate * 100) / 100
+  }
+  if (parsed.year > forYear) return 0
+  const tenure = Math.max(0, forYear - parsed.year)
+  const bonus = tenure === 3 || tenure === 4 ? 3 : tenure >= 5 ? 4 : 0
+  return baseDays + bonus
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
@@ -81,18 +109,36 @@ export default async function handler(req, res) {
       }
     }
 
-    const [{ data: plans, error: planErr }, { data: profiles, error: profErr }, { data: departments }] =
-      await Promise.all([
-        supabase.from('leave_plans').select('*').eq('year', targetYear),
-        supabase
-          .from('profiles')
-          .select('id, staff_id, full_name, email, role, department_id, is_active')
-          .eq('is_active', true),
-        supabase.from('departments').select('id, name')
-      ])
+    const [
+      { data: plans, error: planErr },
+      { data: profiles, error: profErr },
+      { data: departments },
+      { data: leaveTypes },
+      { data: approvedReqs },
+      { data: customBals }
+    ] = await Promise.all([
+      supabase.from('leave_plans').select('*').eq('year', targetYear),
+      supabase
+        .from('profiles')
+        .select('id, staff_id, full_name, email, role, department_id, date_of_engagement, native_status, is_active')
+        .eq('is_active', true),
+      supabase.from('departments').select('id, name'),
+      supabase.from('leave_types').select('id, name'),
+      supabase
+        .from('leave_requests')
+        .select('employee_id, employee_name, leave_type_id, total_days')
+        .eq('status', 'Approved')
+        .gte('start_date', `${targetYear}-01-01`)
+        .lte('start_date', `${targetYear}-12-31`),
+      supabase.from('leave_balances').select('employee_id, leave_type_id, entitled_days').eq('year', targetYear)
+    ])
 
     if (planErr) throw planErr
     if (profErr) throw profErr
+
+    const annualTypeId = (leaveTypes || []).find(
+      lt => (lt.name || '').trim().toLowerCase() === 'annual leave'
+    )?.id
 
     const deptMap = new Map((departments || []).map(d => [d.id, d.name]))
     const profileByStaffId = new Map()
@@ -129,6 +175,23 @@ export default async function handler(req, res) {
       const alloc = plan.month_allocations || {}
       const plannedDays = Number(alloc[monthStr] ?? alloc[targetMonth] ?? 0)
 
+      const staffKey = empProfile?.staff_id || plan.employee_id
+      const customEnt = (customBals || []).find(
+        b => b.employee_id === staffKey && (!annualTypeId || b.leave_type_id === annualTypeId)
+      )
+      const entitled = customEnt && customEnt.entitled_days !== null && customEnt.entitled_days !== undefined
+        ? Number(customEnt.entitled_days)
+        : computeAnnualEntitlement(empProfile, targetYear)
+
+      const approvedDays = (approvedReqs || [])
+        .filter(r =>
+          (!annualTypeId || r.leave_type_id === annualTypeId) &&
+          (r.employee_id === staffKey || r.employee_name === (plan.employee_name || empProfile?.full_name))
+        )
+        .reduce((sum, r) => sum + Number(r.total_days || 0), 0)
+
+      const outstandingLeaveBalance = Math.max(0, Number((entitled - approvedDays).toFixed(2)))
+
       return {
         employee_name: plan.employee_name || empProfile?.full_name || '',
         department: departmentName,
@@ -137,7 +200,8 @@ export default async function handler(req, res) {
         month: MONTH_NAMES[targetMonth - 1],
         month_number: targetMonth,
         year: targetYear,
-        planned_days: plannedDays
+        planned_days: plannedDays,
+        outstanding_leave_balance: outstandingLeaveBalance
       }
     })
 

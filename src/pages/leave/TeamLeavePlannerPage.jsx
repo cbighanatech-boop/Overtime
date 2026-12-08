@@ -84,6 +84,8 @@ export const TeamLeavePlannerPage = () => {
   const [employees, setEmployees] = useState([])
   const [plans, setPlans] = useState({}) // { [staff_id]: { selectedMonths: [3, 8], monthAllocations: { 3: 10, 8: 11 }, notes: '', totalPlannedDays: 21 } }
   const [approvedRequests, setApprovedRequests] = useState([])
+  const [annualTypeId, setAnnualTypeId] = useState(null)
+  const [customBalances, setCustomBalances] = useState([])
 
   // Modal for editing employee planning notes
   const [editingEmployeeNotes, setEditingEmployeeNotes] = useState(null)
@@ -183,17 +185,24 @@ export const TeamLeavePlannerPage = () => {
         // Table optional until migration is run
       }
 
-      // 3. Fetch approved leave requests for the selected year
+      // 3. Fetch approved leave requests, annual leave type, and custom balances for the selected year
       const yearStart = `${selectedYear}-01-01`
       const yearEnd = `${selectedYear}-12-31`
-      const { data: reqData } = await supabase
-        .from('leave_requests')
-        .select('id, employee_id, employee_name, department_id, start_date, end_date, total_days, status')
-        .eq('status', 'Approved')
-        .gte('start_date', yearStart)
-        .lte('start_date', yearEnd)
+      const [{ data: reqData }, { data: ltData }, { data: cBalData }] = await Promise.all([
+        supabase
+          .from('leave_requests')
+          .select('id, employee_id, employee_name, department_id, leave_type_id, start_date, end_date, total_days, status')
+          .eq('status', 'Approved')
+          .gte('start_date', yearStart)
+          .lte('start_date', yearEnd),
+        supabase.from('leave_types').select('id, name'),
+        supabase.from('leave_balances').select('employee_id, leave_type_id, entitled_days').eq('year', selectedYear)
+      ])
 
       setApprovedRequests(reqData || [])
+      const annualLt = (ltData || []).find(lt => (lt.name || '').trim().toLowerCase() === 'annual leave')
+      setAnnualTypeId(annualLt?.id || null)
+      setCustomBalances(cBalData || [])
 
       // 4. Fetch stored leave plans from database (with fallback to localStorage)
       let loadedPlans = {}
@@ -505,6 +514,22 @@ export const TeamLeavePlannerPage = () => {
       const alloc = plan.monthAllocations || {}
       const plannedDays = Number(alloc[monthKey] ?? alloc[Number(reminderMonth)] ?? 0)
       if (plannedDays > 0) {
+        const customEnt = customBalances.find(
+          b => b.employee_id === staffId && (!annualTypeId || b.leave_type_id === annualTypeId)
+        )
+        const entitled = customEnt && customEnt.entitled_days !== null && customEnt.entitled_days !== undefined
+          ? Number(customEnt.entitled_days)
+          : calculatePlannerAnnualEntitlement(emp, selectedYear)
+
+        const approvedDays = approvedRequests
+          .filter(r =>
+            (!annualTypeId || r.leave_type_id === annualTypeId) &&
+            (r.employee_id === staffId || r.employee_name === emp.full_name)
+          )
+          .reduce((sum, r) => sum + Number(r.total_days || 0), 0)
+
+        const outstandingLeaveBalance = Math.max(0, Number((entitled - approvedDays).toFixed(2)))
+
         scheduledBundles.push({
           employee_name: emp.full_name,
           department: emp.departments?.name || '',
@@ -513,7 +538,8 @@ export const TeamLeavePlannerPage = () => {
           month: monthObj?.name || monthKey,
           month_number: Number(reminderMonth),
           year: selectedYear,
-          planned_days: plannedDays
+          planned_days: plannedDays,
+          outstanding_leave_balance: outstandingLeaveBalance
         })
       }
     }
