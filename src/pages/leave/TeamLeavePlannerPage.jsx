@@ -1422,7 +1422,7 @@ export const TeamLeavePlannerPage = () => {
                   className="w-full px-3 py-2 border border-gray-300 rounded-xl text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#006939]"
                 />
                 <p className="text-[11px] text-gray-400 mt-1">
-                  Automated checks run hourly on the hour (UTC/GMT).
+                  Automated checks run automatically in the background (UTC/GMT) and dispatch at your scheduled time.
                 </p>
               </div>
 

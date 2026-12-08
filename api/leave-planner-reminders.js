@@ -97,6 +97,17 @@ export default async function handler(req, res) {
           })
         }
 
+        const [cfgHourStr = '8', cfgMinStr = '0'] = String(settings.send_time || '08:00').split(':')
+        const cfgMinutes = parseInt(cfgHourStr, 10) * 60 + parseInt(cfgMinStr, 10)
+        const currentMinutes = now.getUTCHours() * 60 + now.getUTCMinutes()
+        if (!Number.isNaN(cfgMinutes) && currentMinutes < cfgMinutes) {
+          return res.status(200).json({
+            success: true,
+            skipped: true,
+            reason: `Current UTC time is before configured send_time (${settings.send_time}).`
+          })
+        }
+
         const todayDateStr = now.toISOString().slice(0, 10)
         const lastSentDateStr = settings.last_sent_at ? new Date(settings.last_sent_at).toISOString().slice(0, 10) : null
         if (lastSentDateStr === todayDateStr) {

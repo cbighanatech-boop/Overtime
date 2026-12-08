@@ -1,0 +1,19 @@
+name: Leave Planner Monthly Reminders
+
+on:
+  schedule:
+    # Runs every 5 minutes so Admin-configured exact HH:MM (UTC) triggers automatically
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-leave-planner-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Leave Planner Reminders API
+        run: |
+          APP_URL="${{ vars.APP_URL }}"
+          if [ -z "$APP_URL" ]; then
+            APP_URL="https://cbi-overtime-app.vercel.app"
+          fi
+          curl -fsSL "$APP_URL/api/leave-planner-reminders"
