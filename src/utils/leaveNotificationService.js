@@ -384,18 +384,23 @@ export const sendLeaveReviewWebhook = ({
   )
 
 /**
- * Sends scheduled Leave Planner employee bundles sequentially (one after the other)
- * to the Make.com webhook.
+ * Sends all scheduled Leave Planner employee bundles at once in a single webhook payload.
  */
-export const sendLeavePlannerBundles = async (bundles = []) => {
-  const results = []
-  for (const bundle of bundles) {
-    const res = await postToMakeWebhook(MAKE_LEAVE_PLANNER_WEBHOOK_URL, bundle, 'leave planner')
-    results.push({ employee_name: bundle.employee_name, ...res })
-  }
+export const sendLeavePlannerBundles = async (bundles = [], { month, monthNumber, year } = {}) => {
+  if (!bundles.length) return { success: true, total: 0 }
+  const res = await postToMakeWebhook(
+    MAKE_LEAVE_PLANNER_WEBHOOK_URL,
+    {
+      month: month || bundles[0]?.month || '',
+      month_number: monthNumber || bundles[0]?.month_number || null,
+      year: year || bundles[0]?.year || null,
+      total_employees: bundles.length,
+      bundles
+    },
+    'leave planner'
+  )
   return {
-    total: bundles.length,
-    sent: results.filter(r => r.success).length,
-    results
+    ...res,
+    total: bundles.length
   }
 }

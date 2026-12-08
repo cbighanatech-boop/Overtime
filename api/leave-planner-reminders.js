@@ -69,17 +69,6 @@ export default async function handler(req, res) {
           })
         }
 
-        const [cfgHourStr] = String(settings.send_time || '08:00').split(':')
-        const cfgHour = parseInt(cfgHourStr, 10)
-        const currentHour = now.getUTCHours()
-        if (!Number.isNaN(cfgHour) && cfgHour !== currentHour) {
-          return res.status(200).json({
-            success: true,
-            skipped: true,
-            reason: `Current UTC hour (${currentHour}) does not match configured hour (${cfgHour}).`
-          })
-        }
-
         const todayDateStr = now.toISOString().slice(0, 10)
         const lastSentDateStr = settings.last_sent_at ? new Date(settings.last_sent_at).toISOString().slice(0, 10) : null
         if (lastSentDateStr === todayDateStr) {
@@ -128,8 +117,7 @@ export default async function handler(req, res) {
       return days > 0
     })
 
-    const results = []
-    for (const plan of scheduledPlans) {
+    const bundles = scheduledPlans.map(plan => {
       const empProfile =
         profileByStaffId.get(plan.employee_id) ||
         profileByName.get((plan.employee_name || '').trim().toLowerCase())
@@ -141,7 +129,7 @@ export default async function handler(req, res) {
       const alloc = plan.month_allocations || {}
       const plannedDays = Number(alloc[monthStr] ?? alloc[targetMonth] ?? 0)
 
-      const bundle = {
+      return {
         employee_name: plan.employee_name || empProfile?.full_name || '',
         department: departmentName,
         rep_email: repEmail,
@@ -151,18 +139,24 @@ export default async function handler(req, res) {
         year: targetYear,
         planned_days: plannedDays
       }
+    })
 
+    let webhookOk = true
+    let webhookStatus = null
+    if (bundles.length > 0) {
       const webhookRes = await fetch(MAKE_LEAVE_PLANNER_WEBHOOK_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bundle)
+        body: JSON.stringify({
+          month: MONTH_NAMES[targetMonth - 1],
+          month_number: targetMonth,
+          year: targetYear,
+          total_employees: bundles.length,
+          bundles
+        })
       })
-
-      results.push({
-        employee_name: bundle.employee_name,
-        ok: webhookRes.ok,
-        status: webhookRes.status
-      })
+      webhookOk = webhookRes.ok
+      webhookStatus = webhookRes.status
     }
 
     if (!forceRun) {
@@ -173,13 +167,13 @@ export default async function handler(req, res) {
     }
 
     return res.status(200).json({
-      success: true,
+      success: webhookOk,
       year: targetYear,
       month: MONTH_NAMES[targetMonth - 1],
       month_number: targetMonth,
-      total_scheduled: scheduledPlans.length,
-      sent: results.filter(r => r.ok).length,
-      results
+      total_scheduled: bundles.length,
+      webhook_status: webhookStatus,
+      bundles
     })
   } catch (err) {
     console.error('Leave planner reminders error:', err)

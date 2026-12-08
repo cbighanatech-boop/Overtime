@@ -525,11 +525,15 @@ export const TeamLeavePlannerPage = () => {
 
     setSendingReminders(true)
     try {
-      const res = await sendLeavePlannerBundles(scheduledBundles)
-      if (res.sent === res.total) {
-        toast.success(`Sent ${res.sent} scheduled leave bundle(s) for ${monthObj?.name} ${selectedYear} to Make.com!`)
+      const res = await sendLeavePlannerBundles(scheduledBundles, {
+        month: monthObj?.name || monthKey,
+        monthNumber: Number(reminderMonth),
+        year: selectedYear
+      })
+      if (res.success) {
+        toast.success(`Sent ${res.total} scheduled employee bundle(s) for ${monthObj?.name} ${selectedYear} to Make.com!`)
       } else {
-        toast(`Sent ${res.sent} of ${res.total} leave bundle(s) for ${monthObj?.name} ${selectedYear}.`, { icon: '⚠️' })
+        toast.error(`Failed to send ${monthObj?.name} ${selectedYear} bundles to Make.com.`)
       }
     } catch (err) {
       console.error('Planner reminder dispatch error:', err)
